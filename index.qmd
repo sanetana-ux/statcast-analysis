@@ -1,0 +1,157 @@
+---
+title: "どんな打球がヒットになるのか"
+subtitle: "MLB Statcast データ（2025 6月）の分析"
+author: "sanetana-ux"
+date: today
+lang: ja
+format: 
+  html:
+    toc: true
+    code-fold: true
+    embed-resourse: true
+execute:
+   warning: false
+   message: false
+---
+
+## 問い
+
+野球では、打球が速いほどヒットになりやすいと言われている
+しかし、遅くても真上に上がればアウトになる。
+**打球速度と打球角度の組み合わせによってヒットの確率はどう変わるのか**を、
+MLBのStatcastデータを使って調べる
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(mgcv)
+
+theme_set(theme_gray(base_family = "HiraKakuProN-W3"))
+
+bip <- readRDS("data/bip.rds") |>
+  filter(!is.na(launch_speed),!is.na(launch_angle)) |>
+  mutate(result = if_else(is_hit == 1, "ヒット", "アウト"))
+
+```
+
+## データ
+2025年６月１日〜30日のmlb全試合から、
+フェアグラウンドに飛んだ打球（インプレー打球）`r nrow(bip)`本を使った。
+そのうちヒットは`r sum(bip$is_hit)`本で、
+ヒット率は`r round(mean(bip$is_hit),3)`だった。
+
+## 打球角度の分布
+
+まず、ヒットとアウトで打球角度の分布を比べた。
+
+```{r}
+#| label: fig-angle
+#| fig-cap: "打球角度の分布（ヒット・アウト別）"
+
+ggplot(bip, aes(x = launch_angle, fill = result)) +
+  geom_histogram(binwidth = 5, alpha = 0.6, position = "identity") +
+  labs(x = "打球角度（度）", y = "打球数", fill = "結果")
+```
+
+アウトは 0° 前後（ゴロ）と 30〜50°（フライ）の2つの山を持つのに対し、ヒットは 10〜20°（ライナー）に集中している。そのため、角度の**平均**を比べてもヒットとアウトでほとんど差が出ない。平均だけでなく、分布の形を見ることが重要である。
+
+## 速度と角度の組み合わせ
+
+打球速度と角度を 5 刻みのマス目に区切り、マスごとのヒット率を計算した（打球が10本以上あるマスのみ）。
+
+```{r}
+#| label: fig-heatmap
+#| fig-cap: "打球速度・角度ごとのヒット率"
+
+hit_zone <- bip |>
+  mutate(
+    speed_bin = floor(launch_speed / 5) * 5,
+    angle_bin = floor(launch_angle / 5) * 5
+  ) |>
+  group_by(speed_bin, angle_bin) |>
+  summarise(n = n(), hit_rate = mean(is_hit), .groups = "drop") |>
+  filter(n >= 10)
+
+ggplot(hit_zone, aes(x = speed_bin, y = angle_bin, fill = hit_rate)) +
+  geom_tile() +
+  scale_fill_gradient(low = "white", high = "red", limits = c(0, 1)) +
+  labs(x = "打球速度（mph）", y = "打球角度（度）", fill = "ヒット率")
+```
+
+ヒット率が高いゾーンは2つある。
+
+- **ライナーゾーン**：90〜110 mph・10° 前後の強い打球
+- **ポテンヒットゾーン**：70〜75 mph・15〜25° の弱い打球。内野手の頭を越え、外野手の前に落ちる
+
+##　モデル
+
+ヒットになる確率を、打球速度と角度から予測するモデルを作った。目的変数はヒット(1)かアウト(0)なので、ロジスティック回帰を使う
+
+- **モデル3**:速度＋角度+角度^2（角度の山型を表現）
+- **モデル4**:モデル3に速度＊角度の交互作用を追加
+- **GAM**:形を決めつけず、速度と角度の二次元の局面をデータから推定
+
+```{r}
+#| label: models
+#| cache: true
+
+logit3 <- glm(
+  is_hit ~ launch_speed + launch_angle + I(launch_angle^2),
+  data = bip, family = binomial
+)
+
+logit4 <- glm(
+  is_hit ~ launch_speed *(launch_angle + I(launch_angle^2)),
+  data = bip,family = binomial
+)
+
+gam1 <- gam(
+  is_hit ~ s(launch_speed,launch_angle, k= 100),
+  data = bip, family = binomial,method = "REML"
+)
+
+```
+
+
+```{r}
+#| label: fig-gam
+#| fig-cap: "実際のヒット率とGAMの予測の比較"
+#| fig-width: 10
+#| fig-height: 5
+
+gam_zone <- hit_zone |>
+  mutate(
+   hit_rate = as.numeric(predict(
+     gam1,
+     newdata = tibble(
+       launch_speed = speed_bin + 2.5,
+       launch_angle = angle_bin + 2.5
+     ),
+     type = "response"
+   ))
+  )
+
+compare <- bind_rows(実際 = hit_zone, GAM = gam_zone, .id = "種類")
+
+ggplot(compare, aes(x = speed_bin, y = angle_bin, fill = hit_rate))+
+  geom_tile() +
+  scale_fill_gradient(low = "white",high ="red", limits = c(0, 1)) +
+    facet_wrap(~　種類) +
+    labs(x = "打球速度(mph)", y = "打球角度（度）",fill = "ヒット率")
+  
+```
+
+ロジスティック回帰（モデル３、４）はどの速度でも確率のピークが約12°に固定され、ポテンシャルヒットゾーンを再現できなかった。一方GAMは速度によってヒットになりやすい角度が変わる様子を捉えており、実際のヒット率の分布をよく表している
+
+## 結論
+
+- ヒットになりやすさは、打球速度だけでなく**速度と角度の組み合わせ**で決まる
+- ヒットゾーンは、強いライナー（90〜110 mph・10° 前後）と、弱いポテンヒット（70〜75 mph・15〜25°）の**2つ**がある
+- 最適な角度は速度によって変わるため、放物線型のロジスティック回帰では表現しきれず、GAM のような柔軟なモデルが有効だった
+
+### 今後の課題
+
+- 1か月分のデータでは、チョッパー（高いバウンドのゴロ）のように打球数が少ないゾーンの推定が不安定。期間を広げて検証したい
+- 打者の足の速さや守備位置など、速度と角度以外の要因も加えたい
+  
