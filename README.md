@@ -1,8 +1,25 @@
+# どんな打球がヒットになるのか
 
-# statcast-analysis
+MLB Statcast データ（2025年6月）を使って、打球速度と打球角度からヒットになる確率を分析したプロジェクトです。
 
-<!-- badges: start -->
-<!-- badges: end -->
+📊 **レポートはこちら** → https://sanetana-ux.github.io/statcast-analysis/
 
-The goal of statcast-analysis is to ...
+## わかったこと
 
+- ヒットになりやすさは、打球速度だけでなく**速度と角度の組み合わせ**で決まる
+- ヒットゾーンは、強いライナー（90〜110 mph・10° 前後）と、弱いポテンヒット（70〜75 mph・15〜25°）の2つがある
+- 放物線型のロジスティック回帰では表現しきれず、GAM（一般化加法モデル）が有効だった
+
+## ファイル構成
+
+| ファイル | 内容 |
+|---|---|
+| `01_get_data.R` | `baseballr` で Statcast データを取得 |
+| `02_explore.R` | データの確認と、インプレー打球の抽出 |
+| `05_model.R` | ロジスティック回帰と GAM |
+| `index.qmd` | レポート本体（Quarto） |
+| `output/` | 保存したグラフ |
+
+## 使ったもの
+
+R / tidyverse / baseballr / mgcv / Quarto
